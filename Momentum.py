@@ -1,17 +1,32 @@
 import pandas as pd
 import yfinance as yf
 import numpy as np
+import os
+import io
+
+# ─── CONFIG ────────────────────────────────────────────────────────────────────
+GITHUB_CSV_URL = (
+    "https://raw.githubusercontent.com/pratham4950/pythonmarket/main/ind_nifty500list.csv"
+)
+
+def get_download_folder():
+    """Return the user's Downloads folder, falling back to Desktop, then home."""
+    home = os.path.expanduser("~")
+    for candidate in ["Downloads", "Desktop"]:
+        path = os.path.join(home, candidate)
+        if os.path.isdir(path):
+            return path
+    return home  # last resort: home directory
 
 
-def run_momentum_scanner(csv_filename):
-    print("Reading Nifty 500 list...")
+def run_momentum_scanner():
+    print("Fetching Nifty 500 list from GitHub...")
     try:
-        df_symbols = pd.read_csv(csv_filename)
-    except FileNotFoundError:
-        print(f"Error: Could not find {csv_filename}. Make sure it's in the same folder.")
+        df_symbols = pd.read_csv(GITHUB_CSV_URL)
+    except Exception as e:
+        print(f"Error: Could not fetch CSV from GitHub.\nReason: {e}")
         return
 
-    # Ensure column names match your CSV structure
     required_cols = ['Company Name', 'Industry', 'Symbol', 'Series', 'ISIN Code']
     for col in required_cols:
         if col not in df_symbols.columns:
@@ -27,17 +42,14 @@ def run_momentum_scanner(csv_filename):
         company = row['Company Name']
         industry = row['Industry']
 
-        # Format ticker for Yahoo Finance (NSE stocks append '.NS')
         ticker = f"{symbol}.NS"
 
         try:
-            # Fetch historical daily data (enough for 20-day high, 20-day volume SMA, and RSI 14 + ATR 14)
             data = yf.download(ticker, period="6mo", interval="1d", progress=False)
 
             if data.empty or len(data) < 50:
                 continue
 
-            # Flatten multi-index columns if returned by yfinance version changes
             if isinstance(data.columns, pd.MultiIndex):
                 data.columns = data.columns.get_level_values(0)
 
@@ -46,21 +58,16 @@ def run_momentum_scanner(csv_filename):
             low = data['Low']
             volume = data['Volume']
 
-            # --- 1. CORE CALCULATIONS ---
-            # Price > 100
             current_close = close.iloc[-1]
             if current_close <= 100:
                 continue
 
-            # 20-Day Breakout (Close > Highest High of previous 20 bars, excluding current bar)
             prev_highest_high = high.iloc[-21:-1].max()
             is_breakout = current_close > prev_highest_high
 
-            # Volume > 2 * 20-day SMA of Volume
             vol_sma_20 = volume.iloc[-20:].mean()
             is_volume_valid = volume.iloc[-1] > (2 * vol_sma_20)
 
-            # Daily RSI (14) > 60
             delta = close.diff()
             gain = (delta.where(delta > 0, 0)).rolling(window=14).mean()
             loss = (-delta.where(delta < 0, 0)).rolling(window=14).mean()
@@ -69,16 +76,13 @@ def run_momentum_scanner(csv_filename):
             current_rsi = rsi.iloc[-1]
             is_rsi_valid = current_rsi > 60
 
-            # --- MASTER CONDITION CHECK ---
             if is_breakout and is_volume_valid and is_rsi_valid:
-                # Calculate ATR (14)
                 tr1 = high - low
                 tr2 = abs(high - close.shift(1))
                 tr3 = abs(low - close.shift(1))
                 tr = pd.concat([tr1, tr2, tr3], axis=1).max(axis=1)
                 atr_14 = tr.rolling(window=14).mean().iloc[-1]
 
-                # Risk Management Calculations (ATR Multiplier 1.8, RR Ratio 2.0)
                 buying_price = current_close
                 stop_loss = buying_price - (atr_14 * 1.8)
                 target = buying_price + ((buying_price - stop_loss) * 2.0)
@@ -94,23 +98,23 @@ def run_momentum_scanner(csv_filename):
                 })
                 print(f"[MATCH FOUND] {symbol} - Price: {round(buying_price, 2)}")
 
-        except Exception as e:
-            # Skip errors for delisted or bad ticker lookups
+        except Exception:
             continue
 
-    # Output Results
     if selected_stocks:
         result_df = pd.DataFrame(selected_stocks)
         print("\n--- SCAN COMPLETE: QUALIFIED MOMENTUM STOCKS ---")
         print(result_df.to_string(index=False))
-        #result_df.to_csv("momentum_buy_signals.csv", index=False)
-        result_df.to_csv(f"momentum_buy_signals_{pd.Timestamp.now().strftime('%Y%m%d_%H%M%S')}.csv", index=False)
-        #print("\nResults successfully saved to 'momentum_buy_signals.csv'")
-        print(
-            f"\nResults successfully saved to 'momentum_buy_signals_{pd.Timestamp.now().strftime('%Y%m%d_%H%M%S')}.csv'")
+
+        timestamp = pd.Timestamp.now().strftime('%Y%m%d_%H%M%S')
+        filename = f"momentum_buy_signals_{timestamp}.csv"
+        save_path = os.path.join(get_download_folder(), filename)
+
+        result_df.to_csv(save_path, index=False)
+        print(f"\nResults saved to: {save_path}")
     else:
         print("\nNo stocks matched the criteria today.")
 
 
 if __name__ == "__main__":
-    run_momentum_scanner("ind_nifty500list.csv")
+    run_momentum_scanner()
